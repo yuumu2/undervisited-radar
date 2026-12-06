@@ -21,38 +21,53 @@ def snapshot_drift(games):
 
 
 def features(game, drift):
-    daily = game["daily_visits"]
+    daily = [float(count) for count in game["daily_visits"]]
     visits = game["visits"]
     age = game["days_since_release"]
-    recent = daily[-3:]
-    prior = daily[-6:-3]
-    recent_mean = sum(recent) / len(recent)
-    prior_mean = sum(prior) / max(len(prior), 1)
+    days = len(daily)
     nonzero = [count for count in daily if count > 0]
-    middle = len(nonzero) // 2
+    active_days = len(nonzero)
+    base = median(daily[-4:-1] if days >= 4 else daily[:-1] or daily)
+
     growth = 0.0
-    if middle:
-        early = median(nonzero[:middle])
-        late = median(nonzero[middle:])
-        growth = math.log(late / early) / (len(nonzero) / 2)
-    base = median(nonzero[:-1] or nonzero or [0])
-    favorites_share = 100 * game["favorites"] / max(visits, 1)
+    if active_days >= 4:
+        middle = active_days // 2
+        early = median(nonzero[:middle]) + 1.0
+        late = median(nonzero[middle:]) + 1.0
+        growth = math.log(late / early) / (active_days - middle)
+    elif active_days >= 2:
+        growth = math.log((nonzero[-1] + 1.0) / (nonzero[0] + 1.0)) / (active_days - 1)
+
+    recent_mean = sum(daily[-3:]) / 3.0
+    prior_mean = recent_mean
+    if days >= 6:
+        prior_mean = sum(daily[-6:-3]) / 3.0
+    elif days >= 3:
+        prior_mean = sum(daily[:3]) / 3.0
+
+    favorites = game["favorites"]
+    favorites_share = favorites / max(1, visits)
+    required_growth = math.log(100_000.0 / max(1.0, visits))
 
     return (
-        math.log1p(visits),
-        math.log1p(median(recent)),
-        math.log1p(recent_mean),
+        math.log(visits + 1),
+        math.log(median(daily[-3:]) + 1.0),
+        math.log(recent_mean + 1.0),
         growth,
-        math.log((recent_mean + 1) / (prior_mean + 1)),
-        (daily[-1] + 1) / (base + 1),
-        favorites_share,
+        math.log((recent_mean + 1.0) / (prior_mean + 1.0)),
+        daily[-1] / max(1.0, base),
+        favorites_share * 100,
         game["avg_session_min"],
         math.log(age),
-        len(nonzero) / len(daily),
+        active_days / days,
         float(age <= 4),
-        growth * favorites_share,
+        growth * favorites_share * 100,
         drift,
-        math.log1p(median(daily)),
+        math.log(max(1.0, median(daily)) + 1.0),
+        required_growth,
+        growth * 30.0 - required_growth,
+        math.log(favorites + 1.0),
+        math.log(daily[-1] + 1.0),
     )
 
 

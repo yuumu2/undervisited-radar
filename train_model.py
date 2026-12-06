@@ -15,12 +15,12 @@ from main import (
     tree_value,
 )
 
-TREE_COUNT = 160
-LEARNING_RATE = 0.12
+TREE_COUNT = 240
+LEARNING_RATE = 0.10
 MAX_DEPTH = 3
 MIN_LEAF = 10
 MIN_NODE = 24
-THRESHOLD_COUNT = 13
+SEED = 7
 DEFAULT_KIT = (
     Path(__file__).resolve().parent.parent
     / "kit"
@@ -47,56 +47,55 @@ def load_practice(kit):
 
 def fit_tree(rows, residuals, indices, depth):
     count = len(indices)
-    total = sum(residuals[index] for index in indices)
-    node = {"value": total / count}
-    if depth == MAX_DEPTH or count < MIN_NODE:
-        return node
+    if depth == 0 or count < MIN_NODE:
+        return {"value": sum(residuals[index] for index in indices) / max(1, count)}
 
-    # Maximizing the sum of squared child sums over child sizes minimizes SSE.
-    best_gain = 0.0
-    parent_fit = total * total / count
-    for feature in range(len(rows[0])):
-        ordered = sorted(indices, key=lambda index: rows[index][feature])
-        values = [rows[index][feature] for index in ordered]
-        candidates = [
-            cut for cut in range(MIN_LEAF, count - MIN_LEAF + 1)
-            if values[cut - 1] < values[cut]
-        ]
-        stride = max(1, len(candidates) // THRESHOLD_COUNT)
-        left_total = 0.0
-        start = 0
-        for cut in candidates[::stride]:
-            left_total += sum(residuals[ordered[pos]] for pos in range(start, cut))
-            start = cut
-            right_total = total - left_total
-            gain = left_total**2 / cut + right_total**2 / (count - cut) - parent_fit
-            if gain > best_gain:
-                best_gain = gain
-                threshold = (values[cut - 1] + values[cut]) / 2
-                best_split = feature, threshold, ordered[:cut], ordered[cut:]
+    best_error = math.inf
+    best_split = None
+    for feature, column in enumerate(zip(*(rows[index] for index in indices))):
+        values = sorted(set(column))
+        stride = max(1, (len(values) - 1) // 12)
+        indexed_values = list(zip(indices, column))
+        for threshold in values[:-1:stride]:
+            left = [index for index, value in indexed_values if value <= threshold]
+            right = [index for index, value in indexed_values if value > threshold]
+            if len(left) < MIN_LEAF or len(right) < MIN_LEAF:
+                continue
+            left_residuals = [residuals[index] for index in left]
+            right_residuals = [residuals[index] for index in right]
+            left_mean = sum(left_residuals) / len(left)
+            right_mean = sum(right_residuals) / len(right)
+            error = sum((value - left_mean) ** 2 for value in left_residuals)
+            error += sum((value - right_mean) ** 2 for value in right_residuals)
+            if error < best_error:
+                best_error = error
+                best_split = feature, threshold, left, right
 
-    if best_gain > 0:
-        feature, threshold, left, right = best_split
-        node = {
-            "feature": feature,
-            "threshold": threshold,
-            "left": fit_tree(rows, residuals, left, depth + 1),
-            "right": fit_tree(rows, residuals, right, depth + 1),
-        }
-    return node
+    if best_split is None:
+        return {"value": sum(residuals[index] for index in indices) / max(1, count)}
+    feature, threshold, left, right = best_split
+    return {
+        "feature": feature,
+        "threshold": threshold,
+        "left": fit_tree(rows, residuals, left, depth - 1),
+        "right": fit_tree(rows, residuals, right, depth - 1),
+    }
 
 
 def fit_model(rows, labels):
     count = len(labels)
-    positives = sum(labels)
-    base = math.log(positives / (count - positives))
+    positive_rate = sum(labels) / count
+    base = math.log(max(1e-6, positive_rate) / max(1e-6, 1 - positive_rate))
     scores = [base] * count
-    rng = random.Random(7)
+    rng = random.Random(SEED)
     trees = []
     for _ in range(TREE_COUNT):
-        residuals = [label - sigmoid(score) for label, score in zip(labels, scores)]
-        sample = [rng.randrange(count) for _ in rows]
-        tree = fit_tree(rows, residuals, sample, depth=0)
+        sample = [rng.randrange(count) for _ in range(count)]
+        residuals = [
+            label - sigmoid(max(-30, min(30, score)))
+            for label, score in zip(labels, scores)
+        ]
+        tree = fit_tree(rows, residuals, sample, MAX_DEPTH)
         trees.append(tree)
         for index, row in enumerate(rows):
             scores[index] += LEARNING_RATE * tree_value(tree, row)
