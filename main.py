@@ -34,7 +34,7 @@ def features(game, drift):
         middle = active_days // 2
         early = median(nonzero[:middle]) + 1.0
         late = median(nonzero[middle:]) + 1.0
-        growth = math.log(late / early) / (active_days - middle)
+        growth = math.log(late / early) / max(1, active_days - middle)
     elif active_days >= 2:
         growth = math.log((nonzero[-1] + 1.0) / (nonzero[0] + 1.0)) / (active_days - 1)
 
@@ -67,7 +67,7 @@ def features(game, drift):
         required_growth,
         growth * 30.0 - required_growth,
         math.log(favorites + 1.0),
-        math.log(daily[-1] + 1.0),
+        math.log(sum(game["daily_visits"][-1:]) + 1.0),
     )
 
 
