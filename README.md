@@ -1,4 +1,4 @@
-# Undervisited Radar — ranking the next Roblox breakout
+# Undervisited Radar
 
 [![make.fun · u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 [![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/yuumu2/undervisited-radar/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/leaderboard)
@@ -6,44 +6,24 @@
 
 [View the competition on make.fun](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4).
 
-The entry ranks Roblox games with fewer than 25,000 visits by their predicted
-probability of reaching 100,000 visits within 30 days. The gradient-boosted
-model uses 18 features from visit history, player engagement, launch age, and
-platform drift. It measures how much growth a game still needs to reach 100,000
-visits and how far above or below that pace its recent growth puts it.
+The radar ranks Roblox games with fewer than 25,000 visits by their estimated chance of reaching 100,000 total visits within 30 days. It writes a JSON array of up to ten distinct game IDs for each snapshot.
 
-The drift gate compares established games' total visits in the last three days
-with their total in the first three days. A log ratio below −0.07 triggers an
-empty list. On other weeks, the entry ranks eligible games by predicted
-probability, breaking ties by game ID. It uses a Poisson-binomial distribution
-of the total breakout count to estimate the contest's rank-weighted score for
-each list length from zero to ten and picks the length with the highest estimate.
+The model uses 240 depth-three trees trained with logistic loss and a learning rate of 0.10. Its 18 inputs describe visit levels, growth, engagement, game age, and overall snapshot activity. The ranking policy uses the predicted probabilities and the distribution of breakout counts to compare prefixes under the contest's discounted scoring rule.
 
-## Train
+To detect weeks with few breakout prospects, the solver measures activity among games with at least 25,000 visits. It adds ten visits to each of the first-three-day and last-three-day totals and takes the natural log of the last total divided by the first. A value below −0.07 yields an empty array.
 
-Run the trainer with Python and the competition kit directory. It fits 240
-depth-3 regression trees with a learning rate of 0.10, resampling games from the
-12 practice snapshots for each tree. The trainer writes `weights.json` beside
-the scripts.
+## Run the solver
 
 ```sh
-python3 train_model.py /path/to/competition-kit
+RADAR_INPUT_DIR=./input RADAR_OUTPUT_DIR=./output python3 main.py
 ```
 
-Omit the kit argument to use the named competition kit under `../kit/`.
+The defaults are `/input` and `/output`. The solver reads each `*.in` file and writes a corresponding `*.out` file. It loads `weights.json` from the script's directory and runs offline using Python's standard library.
 
-## Run
-
-`main.py` uses only the Python standard library and the shipped `weights.json`.
-For each `*.in` snapshot in `/input`, it writes a matching `*.out` file in
-`/output` with a JSON object containing the `ranked` list.
+## Rebuild the weights
 
 ```sh
-python3 main.py
+python3 train_model.py
 ```
 
-For a local batch, set the input and output directories.
-
-```sh
-RADAR_INPUT_DIR=./scratch/input RADAR_OUTPUT_DIR=./scratch/output python3 main.py
-```
+Training uses the 12 practice snapshots and their 30-day outcomes from the kit under the repository's parent directory. Use `python3 train_model.py --kit /path/to/extracted-kit` to specify another kit location. Training resamples with a fixed seed and writes `weights.json` beside the scripts.

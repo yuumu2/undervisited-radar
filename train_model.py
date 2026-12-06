@@ -1,4 +1,4 @@
-"""Train the shipped GBM from the competition kit's practice snapshots."""
+"""Fit and export the radar's boosted regression trees on the practice kit."""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ import random
 from pathlib import Path
 
 from main import (
+    BREAKOUT_VISITS,
     ELIGIBILITY_LIMIT,
     WEIGHTS_PATH,
     features,
@@ -15,100 +16,95 @@ from main import (
     tree_value,
 )
 
+
 TREE_COUNT = 240
 LEARNING_RATE = 0.10
 MAX_DEPTH = 3
 MIN_LEAF = 10
 MIN_NODE = 24
 SEED = 7
-DEFAULT_KIT = (
-    Path(__file__).resolve().parent.parent
-    / "kit"
-    / "u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-kit"
+DEFAULT_KIT = Path(__file__).resolve().parent.parent / "kit" / (
+    "u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-kit"
 )
 
 
-def load_practice(kit):
-    examples = kit / "examples"
-    rows = []
-    labels = []
+def practice_data(kit):
+    rows, labels = [], []
     for number in range(1, 13):
-        case = f"p{number:02}"
-        snapshot = json.loads((examples / "input" / f"{case}.in").read_text(encoding="utf-8"))
-        reference = json.loads((examples / "reference" / f"{case}.out").read_text(encoding="utf-8"))
+        case = f"p{number:02d}"
+        source = kit / "examples" / "input" / f"{case}.in"
+        expected = kit / "examples" / "reference" / f"{case}.out"
+        snapshot = json.loads(source.read_text(encoding="utf-8"))
+        reference = json.loads(expected.read_text(encoding="utf-8"))
         games = snapshot["games"]
         drift = snapshot_drift(games)
         for game in games:
             if game["visits"] < ELIGIBILITY_LIMIT:
                 rows.append(features(game, drift))
-                labels.append(int(reference["outcomes"][game["id"]] >= 100_000))
+                labels.append(float(reference["outcomes"][game["id"]] >= BREAKOUT_VISITS))
     return rows, labels
 
 
-def fit_tree(rows, residuals, indices, depth):
-    if depth == 0 or len(indices) < MIN_NODE:
-        return {"value": sum(residuals[index] for index in indices) / max(1, len(indices))}
+def fit_tree(columns, residuals, sample, depth):
+    mean = sum(residuals[i] for i in sample) / len(sample)
+    if depth == 0 or len(sample) < MIN_NODE:
+        return {"value": mean}
 
-    best_split = None
-    best_sse = math.inf
-    for feature in range(len(rows[0])):
-        values = sorted({rows[index][feature] for index in indices})
-        stride = max(1, (len(values) - 1) // 12)
-        for threshold in values[:-1:stride]:
-            left = [index for index in indices if rows[index][feature] <= threshold]
-            right = [index for index in indices if rows[index][feature] > threshold]
-            if len(left) < MIN_LEAF or len(right) < MIN_LEAF:
+    best = None
+    least_error = math.inf
+    for feature, values in enumerate(columns):
+        distinct = sorted({values[i] for i in sample})
+        stride = max(1, (len(distinct) - 1) // 12)
+        for threshold in distinct[:-1:stride]:
+            left = [i for i in sample if values[i] <= threshold]
+            right = [i for i in sample if values[i] > threshold]
+            if min(len(left), len(right)) < MIN_LEAF:
                 continue
-            left_mean = sum(residuals[index] for index in left) / len(left)
-            right_mean = sum(residuals[index] for index in right) / len(right)
-            sse = sum((residuals[index] - left_mean) ** 2 for index in left) + sum(
-                (residuals[index] - right_mean) ** 2 for index in right
-            )
-            if sse < best_sse:
-                best_sse = sse
-                best_split = feature, threshold, left, right
+            left_mean = sum(residuals[i] for i in left) / len(left)
+            right_mean = sum(residuals[i] for i in right) / len(right)
+            error = sum((residuals[i] - left_mean) ** 2 for i in left)
+            error += sum((residuals[i] - right_mean) ** 2 for i in right)
+            if error < least_error:
+                best = feature, threshold, left, right
+                least_error = error
 
-    if best_split is None:
-        return {"value": sum(residuals[index] for index in indices) / max(1, len(indices))}
-    feature, threshold, left, right = best_split
+    if best is None:
+        return {"value": mean}
+    feature, threshold, left, right = best
     return {
         "feature": feature,
         "threshold": threshold,
-        "left": fit_tree(rows, residuals, left, depth - 1),
-        "right": fit_tree(rows, residuals, right, depth - 1),
+        "left": fit_tree(columns, residuals, left, depth - 1),
+        "right": fit_tree(columns, residuals, right, depth - 1),
     }
 
 
 def fit_model(rows, labels):
-    count = len(rows)
-    targets = [float(label) for label in labels]
-    positive_rate = sum(targets) / len(targets)
-    base = math.log(max(1e-6, positive_rate) / max(1e-6, 1 - positive_rate))
-    scores = [base] * count
     rng = random.Random(SEED)
+    columns = list(zip(*rows))
+    size = len(rows)
+    prevalence = sum(labels) / size
+    base = math.log(max(1e-6, prevalence) / max(1e-6, 1.0 - prevalence))
+    logits = [base] * size
     trees = []
     for _ in range(TREE_COUNT):
-        sample = [rng.randrange(count) for _ in range(count)]
-        residuals = [
-            target - sigmoid(max(-30, min(30, score)))
-            for target, score in zip(targets, scores)
-        ]
-        tree = fit_tree(rows, residuals, sample, MAX_DEPTH)
-        for index, row in enumerate(rows):
-            scores[index] += LEARNING_RATE * tree_value(tree, row)
+        sample = [rng.randrange(size) for _ in range(size)]
+        residuals = [label - sigmoid(logit) for label, logit in zip(labels, logits)]
+        tree = fit_tree(columns, residuals, sample, MAX_DEPTH)
         trees.append(tree)
-    return {"base": base, "lr": LEARNING_RATE, "trees": trees}
+        for index, row in enumerate(rows):
+            logits[index] += LEARNING_RATE * tree_value(tree, row)
+    return {"base": base, "learning_rate": LEARNING_RATE, "trees": trees}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kit", nargs="?", type=Path, default=DEFAULT_KIT)
+    parser.add_argument("--kit", type=Path, default=DEFAULT_KIT)
     args = parser.parse_args()
-    rows, labels = load_practice(args.kit)
+    rows, labels = practice_data(args.kit)
     model = fit_model(rows, labels)
     WEIGHTS_PATH.write_text(json.dumps(model, separators=(",", ":")) + "\n", encoding="utf-8")
-    print(f"Trained {len(model['trees'])} trees on {len(rows)} games ({sum(labels)} positives).")
-    print(f"{WEIGHTS_PATH.name}: {WEIGHTS_PATH.stat().st_size:,} bytes")
+    print(f"Trained {TREE_COUNT} trees on {len(rows)} games and saved {WEIGHTS_PATH}")
 
 
 if __name__ == "__main__":

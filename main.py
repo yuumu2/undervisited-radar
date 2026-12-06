@@ -1,4 +1,4 @@
-"""Deterministic ranking of eligible Roblox games."""
+"""Rank eligible Roblox games from an offline snapshot."""
 
 import json
 import math
@@ -6,153 +6,138 @@ import os
 from pathlib import Path
 from statistics import median
 
+
 ELIGIBILITY_LIMIT = 25_000
+BREAKOUT_VISITS = 100_000
 WEIGHTS_PATH = Path(__file__).resolve().with_name("weights.json")
+DRIFT_CUTOFF = -0.07
+MAX_PICKS = 10
+RANK_WEIGHTS = tuple(1.0 / math.log2(rank + 1) for rank in range(1, MAX_PICKS + 1))
 
 
 def snapshot_drift(games):
-    first = last = 10
+    first = last = 0
     for game in games:
         if game["visits"] >= ELIGIBILITY_LIMIT:
             daily = game["daily_visits"]
             first += sum(daily[:3])
             last += sum(daily[-3:])
-    return math.log(last / first)
+    return math.log((last + 10.0) / (first + 10.0))
 
 
 def features(game, drift):
-    daily = [float(count) for count in game["daily_visits"]]
-    visits = game["visits"]
-    age = game["days_since_release"]
+    daily = [float(count) for count in game["daily_visits"]] or [0.0]
+    active = [count for count in daily if count > 0]
     days = len(daily)
-    recent_median = median(daily[-3:])
-    overall_median = median(daily)
-    nonzero = [count for count in daily if count > 0]
-    active_days = len(nonzero)
-    base = median(daily[-4:-1] if days >= 4 else daily[:-1] or daily)
-    if active_days >= 4:
-        middle = active_days // 2
-        growth_ratio = math.log(
-            (median(nonzero[middle:]) + 1.0) / (median(nonzero[:middle]) + 1.0)
-        )
-        growth_rate = growth_ratio / max(1, active_days - middle)
-    elif active_days >= 2:
-        growth_rate = math.log((nonzero[-1] + 1.0) / (nonzero[0] + 1.0)) / (active_days - 1)
-    else:
-        growth_rate = 0.0
+    visits = game["visits"]
+    favorites = game["favorites"]
+    age = game["days_since_release"]
+    recent = daily[-3:]
+    recent_mean = sum(recent) / 3.0
+    prior_mean = recent_mean
+    if days >= 3:
+        prior = daily[-6:-3] if days >= 6 else daily[:3]
+        prior_mean = sum(prior) / 3.0
+    baseline = median(daily[-4:-1] or daily)
 
-    recent_mean = sum(daily[-3:]) / 3.0
-    if days >= 6:
-        prior_mean = sum(daily[-6:-3]) / 3.0
-    elif days >= 3:
-        prior_mean = sum(daily[:3]) / 3.0
-    else:
-        prior_mean = recent_mean
-    favorites_share = game["favorites"] / max(1, visits)
-    required_log_multiple = math.log(100_000.0 / max(1.0, visits))
-    pace_margin = growth_rate * 30.0 - required_log_multiple
+    growth = 0.0
+    if len(active) >= 4:
+        half = len(active) // 2
+        growth = math.log((median(active[half:]) + 1) / (median(active[:half]) + 1))
+        growth /= len(active) - half
+    elif len(active) >= 2:
+        growth = math.log((active[-1] + 1) / (active[0] + 1)) / (len(active) - 1)
 
-    return (
+    favorite_share = favorites / max(1, visits)
+    required_growth = math.log(BREAKOUT_VISITS / max(1, visits))
+    return [
         math.log(visits + 1),
-        math.log(recent_median + 1.0),
-        math.log(recent_mean + 1.0),
-        growth_rate,
-        math.log((recent_mean + 1.0) / (prior_mean + 1.0)),
-        daily[-1] / max(1.0, base),
-        favorites_share * 100,
+        math.log(median(recent) + 1),
+        math.log(recent_mean + 1),
+        growth,
+        math.log((recent_mean + 1) / (prior_mean + 1)),
+        daily[-1] / max(1.0, baseline),
+        favorite_share * 100,
         game["avg_session_min"],
-        math.log(age),
-        active_days / days,
-        1.0 if age <= 4 else 0.0,
-        growth_rate * favorites_share * 100,
+        math.log(max(1, age)),
+        len(active) / days,
+        float(age <= 4),
+        growth * favorite_share * 100,
         drift,
-        math.log(max(1.0, overall_median) + 1.0),
-        required_log_multiple,
-        pace_margin,
-        math.log(game["favorites"] + 1.0),
-        math.log(sum(game["daily_visits"][-1:]) + 1.0),
-    )
+        math.log(max(1.0, median(daily)) + 1),
+        required_growth,
+        growth * 30.0 - required_growth,
+        math.log(favorites + 1),
+        math.log(daily[-1] + 1),
+    ]
 
 
-def sigmoid(score):
-    return 1 / (1 + math.exp(-score))
+def sigmoid(logit):
+    return 1.0 / (1.0 + math.exp(-max(-30, min(30, logit))))
 
 
-def tree_value(node, row):
-    while "value" not in node:
-        feature = node["feature"]
-        branch = "left" if row[feature] <= node["threshold"] else "right"
-        node = node[branch]
-    return node["value"]
+def tree_value(tree, row):
+    while "feature" in tree:
+        branch = "left" if row[tree["feature"]] <= tree["threshold"] else "right"
+        tree = tree[branch]
+    return tree["value"]
 
 
 def choose_list(candidates):
-    """Compare the expected numerator divided by the expected denominator."""
-    limit = min(10, len(candidates))
-    if limit == 0:
-        return []
-
-    # Keep exact masses below the cap and combine all larger counts at the cap.
-    counts = [1.0] + [0.0] * limit
+    # The checker caps the breakout count, so the last bucket includes overflow.
+    distribution = [1.0] + [0.0] * MAX_PICKS
     for _, probability in candidates:
-        counts[limit] += counts[limit - 1] * probability
-        for count in range(limit - 1, 0, -1):
-            counts[count] = (
-                counts[count] * (1 - probability) + counts[count - 1] * probability
+        distribution[MAX_PICKS] += distribution[MAX_PICKS - 1] * probability
+        for count in range(MAX_PICKS - 1, 0, -1):
+            distribution[count] = (
+                distribution[count - 1] * probability
+                + distribution[count] * (1.0 - probability)
             )
-        counts[0] *= 1 - probability
+        distribution[0] *= 1.0 - probability
 
-    weights = [1 / math.log2(rank + 1) for rank in range(1, limit + 1)]
-    tails = [0.0] * limit
-    tail = 0.0
-    for index in range(limit - 1, -1, -1):
-        tail += counts[index + 1]
-        tails[index] = tail
-
-    # At length zero the score is 1 exactly when there are zero breakouts.
-    best_score = counts[0]
-    best_length = 0
-    numerator = 0.0
-    denominator = sum(weight * tail for weight, tail in zip(weights, tails))
-    for index, (_, probability) in enumerate(candidates[:limit]):
-        weight = weights[index]
-        numerator += probability * weight
-        denominator += weight * (1 - tails[index])
-        score = numerator / denominator
+    tails = [sum(distribution[count:]) for count in range(1, MAX_PICKS + 1)]
+    best_length, best_score = 0, distribution[0]
+    gain = 0.0
+    for length, (_, probability) in enumerate(candidates[:MAX_PICKS], start=1):
+        gain += RANK_WEIGHTS[length - 1] * probability
+        ideal = sum(
+            weight * (1.0 if rank <= length else tails[rank - 1])
+            for rank, weight in enumerate(RANK_WEIGHTS, start=1)
+        )
+        score = gain / ideal
         if score > best_score:
-            best_score = score
-            best_length = index + 1
+            best_length, best_score = length, score
     return [game_id for game_id, _ in candidates[:best_length]]
 
 
 def rank_games(games, model):
     drift = snapshot_drift(games)
-    if drift < -0.07:
+    if drift < DRIFT_CUTOFF:
         return []
 
     candidates = []
-    for game in games:
+    # The checker resolves any repeated identifier to its last record.
+    by_id = {str(game["id"]): game for game in games}
+    for game_id, game in by_id.items():
         if game["visits"] < ELIGIBILITY_LIMIT:
             row = features(game, drift)
-            score = model["base"] + model["lr"] * sum(
-                tree_value(tree, row) for tree in model["trees"]
-            )
-            candidates.append((game["id"], sigmoid(score)))
-    candidates.sort(key=lambda candidate: (-candidate[1], candidate[0]))
+            boost = sum(tree_value(tree, row) for tree in model["trees"])
+            probability = sigmoid(model["base"] + model["learning_rate"] * boost)
+            candidates.append((game_id, probability))
+    candidates.sort(key=lambda candidate: -candidate[1])
     return choose_list(candidates)
 
 
 def main():
+    input_dir = Path(os.environ.get("RADAR_INPUT_DIR", "/input"))
+    output_dir = Path(os.environ.get("RADAR_OUTPUT_DIR", "/output"))
     model = json.loads(WEIGHTS_PATH.read_text(encoding="utf-8"))
-    input_dir = Path(os.environ.get("RADAR_INPUT_DIR") or "/input")
-    output_dir = Path(os.environ.get("RADAR_OUTPUT_DIR") or "/output")
     output_dir.mkdir(parents=True, exist_ok=True)
     for source in sorted(input_dir.glob("*.in")):
         snapshot = json.loads(source.read_text(encoding="utf-8"))
-        ranked = rank_games(snapshot["games"], model)
-        answer = output_dir / source.with_suffix(".out").name
-        answer.write_text(json.dumps({"ranked": ranked}, separators=(",", ":")) + "\n",
-                          encoding="utf-8")
+        picks = rank_games(snapshot["games"], model)
+        destination = output_dir / source.with_suffix(".out").name
+        destination.write_text(json.dumps(picks) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
