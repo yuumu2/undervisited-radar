@@ -46,33 +46,30 @@ def load_practice(kit):
 
 
 def fit_tree(rows, residuals, indices, depth):
-    count = len(indices)
-    if depth == 0 or count < MIN_NODE:
-        return {"value": sum(residuals[index] for index in indices) / max(1, count)}
+    if depth == 0 or len(indices) < MIN_NODE:
+        return {"value": sum(residuals[index] for index in indices) / max(1, len(indices))}
 
-    best_error = math.inf
     best_split = None
-    for feature, column in enumerate(zip(*(rows[index] for index in indices))):
-        values = sorted(set(column))
+    best_sse = math.inf
+    for feature in range(len(rows[0])):
+        values = sorted({rows[index][feature] for index in indices})
         stride = max(1, (len(values) - 1) // 12)
-        indexed_values = list(zip(indices, column))
         for threshold in values[:-1:stride]:
-            left = [index for index, value in indexed_values if value <= threshold]
-            right = [index for index, value in indexed_values if value > threshold]
+            left = [index for index in indices if rows[index][feature] <= threshold]
+            right = [index for index in indices if rows[index][feature] > threshold]
             if len(left) < MIN_LEAF or len(right) < MIN_LEAF:
                 continue
-            left_residuals = [residuals[index] for index in left]
-            right_residuals = [residuals[index] for index in right]
-            left_mean = sum(left_residuals) / len(left)
-            right_mean = sum(right_residuals) / len(right)
-            error = sum((value - left_mean) ** 2 for value in left_residuals)
-            error += sum((value - right_mean) ** 2 for value in right_residuals)
-            if error < best_error:
-                best_error = error
+            left_mean = sum(residuals[index] for index in left) / len(left)
+            right_mean = sum(residuals[index] for index in right) / len(right)
+            sse = sum((residuals[index] - left_mean) ** 2 for index in left) + sum(
+                (residuals[index] - right_mean) ** 2 for index in right
+            )
+            if sse < best_sse:
+                best_sse = sse
                 best_split = feature, threshold, left, right
 
     if best_split is None:
-        return {"value": sum(residuals[index] for index in indices) / max(1, count)}
+        return {"value": sum(residuals[index] for index in indices) / max(1, len(indices))}
     feature, threshold, left, right = best_split
     return {
         "feature": feature,
@@ -83,8 +80,9 @@ def fit_tree(rows, residuals, indices, depth):
 
 
 def fit_model(rows, labels):
-    count = len(labels)
-    positive_rate = sum(labels) / count
+    count = len(rows)
+    targets = [float(label) for label in labels]
+    positive_rate = sum(targets) / len(targets)
     base = math.log(max(1e-6, positive_rate) / max(1e-6, 1 - positive_rate))
     scores = [base] * count
     rng = random.Random(SEED)
@@ -92,13 +90,13 @@ def fit_model(rows, labels):
     for _ in range(TREE_COUNT):
         sample = [rng.randrange(count) for _ in range(count)]
         residuals = [
-            label - sigmoid(max(-30, min(30, score)))
-            for label, score in zip(labels, scores)
+            target - sigmoid(max(-30, min(30, score)))
+            for target, score in zip(targets, scores)
         ]
         tree = fit_tree(rows, residuals, sample, MAX_DEPTH)
-        trees.append(tree)
         for index, row in enumerate(rows):
             scores[index] += LEARNING_RATE * tree_value(tree, row)
+        trees.append(tree)
     return {"base": base, "lr": LEARNING_RATE, "trees": trees}
 
 

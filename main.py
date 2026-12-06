@@ -25,48 +25,51 @@ def features(game, drift):
     visits = game["visits"]
     age = game["days_since_release"]
     days = len(daily)
+    recent_median = median(daily[-3:])
+    overall_median = median(daily)
     nonzero = [count for count in daily if count > 0]
     active_days = len(nonzero)
     base = median(daily[-4:-1] if days >= 4 else daily[:-1] or daily)
-
-    growth = 0.0
     if active_days >= 4:
         middle = active_days // 2
-        early = median(nonzero[:middle]) + 1.0
-        late = median(nonzero[middle:]) + 1.0
-        growth = math.log(late / early) / max(1, active_days - middle)
+        growth_ratio = math.log(
+            (median(nonzero[middle:]) + 1.0) / (median(nonzero[:middle]) + 1.0)
+        )
+        growth_rate = growth_ratio / max(1, active_days - middle)
     elif active_days >= 2:
-        growth = math.log((nonzero[-1] + 1.0) / (nonzero[0] + 1.0)) / (active_days - 1)
+        growth_rate = math.log((nonzero[-1] + 1.0) / (nonzero[0] + 1.0)) / (active_days - 1)
+    else:
+        growth_rate = 0.0
 
     recent_mean = sum(daily[-3:]) / 3.0
-    prior_mean = recent_mean
     if days >= 6:
         prior_mean = sum(daily[-6:-3]) / 3.0
     elif days >= 3:
         prior_mean = sum(daily[:3]) / 3.0
-
-    favorites = game["favorites"]
-    favorites_share = favorites / max(1, visits)
-    required_growth = math.log(100_000.0 / max(1.0, visits))
+    else:
+        prior_mean = recent_mean
+    favorites_share = game["favorites"] / max(1, visits)
+    required_log_multiple = math.log(100_000.0 / max(1.0, visits))
+    pace_margin = growth_rate * 30.0 - required_log_multiple
 
     return (
         math.log(visits + 1),
-        math.log(median(daily[-3:]) + 1.0),
+        math.log(recent_median + 1.0),
         math.log(recent_mean + 1.0),
-        growth,
+        growth_rate,
         math.log((recent_mean + 1.0) / (prior_mean + 1.0)),
         daily[-1] / max(1.0, base),
         favorites_share * 100,
         game["avg_session_min"],
         math.log(age),
         active_days / days,
-        float(age <= 4),
-        growth * favorites_share * 100,
+        1.0 if age <= 4 else 0.0,
+        growth_rate * favorites_share * 100,
         drift,
-        math.log(max(1.0, median(daily)) + 1.0),
-        required_growth,
-        growth * 30.0 - required_growth,
-        math.log(favorites + 1.0),
+        math.log(max(1.0, overall_median) + 1.0),
+        required_log_multiple,
+        pace_margin,
+        math.log(game["favorites"] + 1.0),
         math.log(sum(game["daily_visits"][-1:]) + 1.0),
     )
 

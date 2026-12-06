@@ -7,10 +7,10 @@
 [View the competition on make.fun](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4).
 
 The entry ranks Roblox games with fewer than 25,000 visits by their predicted
-probability of reaching 100,000 visits within 30 days. The model uses 18 features
-covering traffic levels and growth, launch age, player engagement, and platform
-drift. It estimates the growth still needed to reach 100,000 visits and compares
-that requirement with the game's recent growth projected over 30 days.
+probability of reaching 100,000 visits within 30 days. The gradient-boosted
+model uses 18 features from visit history, player engagement, launch age, and
+platform drift. It measures how much growth a game still needs to reach 100,000
+visits and how far above or below that pace its recent growth puts it.
 
 The drift gate compares established games' total visits in the last three days
 with their total in the first three days. A log ratio below −0.07 triggers an
@@ -22,9 +22,9 @@ each list length from zero to ten and picks the length with the highest estimate
 ## Train
 
 Run the trainer with Python and the competition kit directory. It fits 240
-depth-3 trees to bootstrap samples of logistic residuals from the 12 practice
-snapshots. Training uses a learning rate of 0.10 and writes `weights.json`
-beside the scripts.
+depth-3 regression trees with a learning rate of 0.10, resampling games from the
+12 practice snapshots for each tree. The trainer writes `weights.json` beside
+the scripts.
 
 ```sh
 python3 train_model.py /path/to/competition-kit
